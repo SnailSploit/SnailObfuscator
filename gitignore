@@ -1,0 +1,21 @@
+# Obfuscated output
+*.obf.py
+*.obf.js
+*.obf.go
+obfuscated/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

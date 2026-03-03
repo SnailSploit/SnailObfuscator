@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="320" viewBox="0 0 900 320">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0D0D1A"/>
+      <stop offset="50%" style="stop-color:#1A1A2E"/>
+      <stop offset="100%" style="stop-color:#0D0D1A"/>
+    </linearGradient>
+    <linearGradient id="cyan-glow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#00F0FF;stop-opacity:0"/>
+      <stop offset="50%" style="stop-color:#00F0FF;stop-opacity:0.6"/>
+      <stop offset="100%" style="stop-color:#00F0FF;stop-opacity:0"/>
+    </linearGradient>
+    <linearGradient id="purple-accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#7C4DFF"/>
+      <stop offset="100%" style="stop-color:#00F0FF"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="soft-glow">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#00F0FF" stroke-width="0.3" opacity="0.08"/>
+    </pattern>
+    <clipPath id="banner-clip">
+      <rect width="900" height="320" rx="0"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#banner-clip)">
+    <!-- Background -->
+    <rect width="900" height="320" fill="url(#bg)"/>
+    <rect width="900" height="320" fill="url(#grid)"/>
+
+    <!-- Decorative circuit lines -->
+    <g opacity="0.12" stroke="#00F0FF" stroke-width="1" fill="none">
+      <path d="M 0 80 H 120 L 140 60 H 200"/>
+      <path d="M 0 240 H 80 L 100 260 H 160"/>
+      <path d="M 900 100 H 780 L 760 120 H 700"/>
+      <path d="M 900 220 H 820 L 800 200 H 740"/>
+      <circle cx="200" cy="60" r="3" fill="#00F0FF"/>
+      <circle cx="160" cy="260" r="3" fill="#00F0FF"/>
+      <circle cx="700" cy="120" r="3" fill="#7C4DFF"/>
+      <circle cx="740" cy="200" r="3" fill="#7C4DFF"/>
+    </g>
+
+    <!-- Ambient orbs -->
+    <circle cx="150" cy="160" r="120" fill="#7C4DFF" opacity="0.04" filter="url(#soft-glow)"/>
+    <circle cx="750" cy="160" r="120" fill="#00F0FF" opacity="0.04" filter="url(#soft-glow)"/>
+
+    <!-- Top accent line -->
+    <rect x="0" y="0" width="900" height="2" fill="url(#purple-accent)"/>
+
+    <!-- Snail emoji area -->
+    <text x="450" y="95" text-anchor="middle" font-size="52" opacity="0.9">🐌</text>
+
+    <!-- Main title -->
+    <text x="450" y="155" text-anchor="middle" font-family="'SF Mono', 'Fira Code', 'JetBrains Mono', 'Cascadia Code', monospace" font-size="44" font-weight="700" fill="#FFFFFF" letter-spacing="2" filter="url(#glow)">
+      SnailObfuscator
+    </text>
+
+    <!-- Version badge -->
+    <rect x="628" y="128" width="48" height="22" rx="4" fill="#7C4DFF" opacity="0.9"/>
+    <text x="652" y="144" text-anchor="middle" font-family="'SF Mono', monospace" font-size="12" font-weight="600" fill="#FFFFFF">v2.0</text>
+
+    <!-- Tagline -->
+    <text x="450" y="188" text-anchor="middle" font-family="'SF Mono', 'Fira Code', monospace" font-size="15" fill="#00F0FF" opacity="0.85" letter-spacing="3">
+      MULTI-LANGUAGE OBFUSCATION ENGINE
+    </text>
+
+    <!-- Separator line -->
+    <rect x="300" y="206" width="300" height="1" fill="url(#cyan-glow)"/>
+
+    <!-- Feature pills -->
+    <g font-family="'SF Mono', monospace" font-size="11" fill="#A0A0B8">
+      <!-- 9 techniques -->
+      <rect x="148" y="225" width="115" height="26" rx="13" fill="none" stroke="#7C4DFF" stroke-width="1" opacity="0.5"/>
+      <text x="205" y="242" text-anchor="middle" fill="#B8A0FF">9 techniques</text>
+
+      <!-- 3 languages -->
+      <rect x="278" y="225" width="110" height="26" rx="13" fill="none" stroke="#00F0FF" stroke-width="1" opacity="0.5"/>
+      <text x="333" y="242" text-anchor="middle" fill="#80F0FF">3 languages</text>
+
+      <!-- cross-compile -->
+      <rect x="403" y="225" width="115" height="26" rx="13" fill="none" stroke="#00E676" stroke-width="1" opacity="0.5"/>
+      <text x="460" y="242" text-anchor="middle" fill="#80E6B0">cross-compile</text>
+
+      <!-- zero deps -->
+      <rect x="533" y="225" width="100" height="26" rx="13" fill="none" stroke="#FF3B3B" stroke-width="1" opacity="0.5"/>
+      <text x="583" y="242" text-anchor="middle" fill="#FF8080">zero deps</text>
+
+      <!-- batch/watch -->
+      <rect x="648" y="225" width="110" height="26" rx="13" fill="none" stroke="#7C4DFF" stroke-width="1" opacity="0.5"/>
+      <text x="703" y="242" text-anchor="middle" fill="#B8A0FF">batch + watch</text>
+    </g>
+
+    <!-- Author line -->
+    <text x="450" y="290" text-anchor="middle" font-family="'SF Mono', monospace" font-size="11" fill="#505068" letter-spacing="2">
+      by SnailSploit — snailsploit.com
+    </text>
+
+    <!-- Bottom accent line -->
+    <rect x="0" y="318" width="900" height="2" fill="url(#purple-accent)"/>
+  </g>
+</svg>
