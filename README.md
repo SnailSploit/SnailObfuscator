@@ -1,9 +1,10 @@
-# 🐌 SnailObfuscator v3.0
-'''
+# 🐌 SnailObfuscator 
+
 <p align="center">
-  <img src="banner.png" alt="SnailObfuscator Banner" width="100%">
+  <img src="assets/banner.png" alt="SnailObfuscator Banner" width="100%">
 </p>
-'''
+
+
 **Multi-language code obfuscation engine by [SnailSploit](https://snailsploit.com)**
 
 AST-based Python • Token-based JS/Go • Zero dependencies • Single file
