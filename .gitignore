@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Compiled binaries
+portscanner
+*.o
+*.out
+
+# OS files
+.DS_Store
