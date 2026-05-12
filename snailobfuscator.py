@@ -83,7 +83,7 @@ class ObfConfig:
         return cfg
 
 
-LANG_EXTENSIONS: Dict[str, str] = {"python": ".py", "javascript": ".js", "go": ".go"}
+LANG_EXTENSIONS: Dict[str, str] = {"python": ".py", "javascript": ".js", "go": ".go", "c": ".c", "cpp": ".cpp", "csharp": ".cs", "java": ".java", "assembly": ".asm"}
 EXT_TO_LANG: Dict[str, str] = {v: k for k, v in LANG_EXTENSIONS.items()}
 
 RESERVED: Dict[str, Set[str]] = {
@@ -131,6 +131,7 @@ RESERVED: Dict[str, Set[str]] = {
         "startsWith","endsWith","repeat","substring","toLowerCase","toUpperCase",
         "length","prototype","__proto__","name","message","stack",
     },
+    "c": set(), "cpp": set(), "csharp": set(), "java": set(), "assembly": set(),
     "go": {
         "break","default","func","interface","select","case","defer","go","map",
         "struct","chan","else","goto","package","switch","const","fallthrough","if",
@@ -281,8 +282,36 @@ class Tokenizer:
         ("OTHER",         r"."),
     ]
 
+
+    _CLIKE_PATTERNS: List[Tuple[str, str]] = [
+        ("COMMENT_BLOCK", r"/\*[\s\S]*?\*/"),
+        ("COMMENT_LINE",  r"//[^\n]*"),
+        ("STRING",        r'"(?:[^"\\]|\\.)*"'),
+        ("CHAR",          r"'(?:[^'\\]|\\.)*'"),
+        ("NUMBER",        r"0[xX][0-9a-fA-F]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?f?d?l?L?U?u?"),
+        ("PREPROCESSOR",  r"^[ \t]*#[^\n]*"),
+        ("NAME",          r"[a-zA-Z_][a-zA-Z0-9_]*"),
+        ("NEWLINE",       r"\n"),
+        ("SPACE",         r"[ \t\r]+"),
+        ("OTHER",         r"."),
+    ]
+
+    _ASM_PATTERNS: List[Tuple[str, str]] = [
+        ("COMMENT_LINE",  r";[^\n]*"),
+        ("STRING",        r'"(?:[^"\\]|\\.)*"'),
+        ("NUMBER",        r"0[xX][0-9a-fA-F]+|\d+"),
+        ("NAME",          r"[a-zA-Z_\.][a-zA-Z0-9_\.]*"),
+        ("NEWLINE",       r"\n"),
+        ("SPACE",         r"[ \t\r]+"),
+        ("OTHER",         r"."),
+    ]
+
     def __init__(self, lang: str) -> None:
-        patterns = self._JS_PATTERNS if lang == "javascript" else self._GO_PATTERNS
+        if lang == "javascript": patterns = self._JS_PATTERNS
+        elif lang == "go": patterns = self._GO_PATTERNS
+        elif lang in ("c", "cpp", "csharp", "java"): patterns = self._CLIKE_PATTERNS
+        elif lang == "assembly": patterns = self._ASM_PATTERNS
+        else: patterns = self._JS_PATTERNS
         self._regex = re.compile(
             "|".join(f"(?P<{kind}_{i}>{pat})" for i, (kind, pat) in enumerate(patterns)),
             re.DOTALL)
@@ -398,6 +427,9 @@ class PythonObfuscator(ast.NodeTransformer):
 
         self.generic_visit(node)
 
+        if self.cfg.control_flow_flatten:
+            node.body = self._flatten_body(node.body)
+
         if self.cfg.dead_code and self.rng.random() < self.cfg.dead_code_density:
             node.body = self._dead_code_nodes() + node.body
         return node
@@ -408,6 +440,16 @@ class PythonObfuscator(ast.NodeTransformer):
         if self.cfg.mangle_names and node.name in self._user_names:
             node.name = self.mangler.mangle(node.name, self.reserved)
         self.generic_visit(node)
+        return node
+
+    def visit_Global(self, node: ast.Global) -> ast.AST:
+        if self.cfg.mangle_names:
+            node.names = [self.mangler.mangle(name, self.reserved) if name in self._user_names else name for name in node.names]
+        return node
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> ast.AST:
+        if self.cfg.mangle_names:
+            node.names = [self.mangler.mangle(name, self.reserved) if name in self._user_names else name for name in node.names]
         return node
 
     def visit_Import(self, node: ast.Import) -> ast.AST:
@@ -465,6 +507,71 @@ class PythonObfuscator(ast.NodeTransformer):
         if self.cfg.dead_code and self.rng.random() < self.cfg.dead_code_density:
             node.body = self._dead_code_nodes() + node.body
         return node
+
+    # ── Control Flow Flattening ──
+
+    def _flatten_body(self, body: List[ast.stmt]) -> List[ast.stmt]:
+        if len(body) < 2:
+            return body
+
+        hoisted: List[ast.stmt] = []
+        to_flatten: List[ast.stmt] = []
+        for i, stmt in enumerate(body):
+            if i == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                hoisted.append(stmt)
+            elif isinstance(stmt, (ast.Global, ast.Nonlocal)):
+                hoisted.append(stmt)
+            else:
+                to_flatten.append(stmt)
+
+        if len(to_flatten) < 2:
+            return body
+
+        chunks: List[List[ast.stmt]] = []
+        i = 0
+        while i < len(to_flatten):
+            chunk_size = self.rng.randint(1, 3)
+            chunks.append(to_flatten[i:i+chunk_size])
+            i += chunk_size
+
+        state_var = self.mangler._gen()
+        states = self.rng.sample(range(1, 100000), len(chunks) + 1)
+        end_state = states[-1]
+
+        branches = []
+        for idx, chunk in enumerate(chunks):
+            next_state = states[idx + 1]
+            new_chunk = list(chunk)
+            new_chunk.append(ast.Assign(
+                targets=[ast.Name(id=state_var, ctx=ast.Store())],
+                value=ast.Constant(value=next_state)
+            ))
+            branches.append((states[idx], new_chunk))
+
+        branches.append((end_state, [ast.Break()]))
+        self.rng.shuffle(branches)
+
+        cur_if: Optional[ast.If] = None
+        for state_val, chunk_stmts in reversed(branches):
+            test = ast.Compare(
+                left=ast.Name(id=state_var, ctx=ast.Load()),
+                ops=[ast.Eq()],
+                comparators=[ast.Constant(value=state_val)]
+            )
+            cur_if = ast.If(test=test, body=chunk_stmts, orelse=[cur_if] if cur_if else [])
+
+        init_state = ast.Assign(
+            targets=[ast.Name(id=state_var, ctx=ast.Store())],
+            value=ast.Constant(value=states[0])
+        )
+
+        while_loop = ast.While(
+            test=ast.Constant(value=True),
+            body=[cur_if] if cur_if else [],
+            orelse=[]
+        )
+
+        return hoisted + [init_state, while_loop]
 
     # ── Dead Code (AST nodes — no indentation bugs possible) ──
 
@@ -630,8 +737,19 @@ class TokenObfuscator(ABC):
                     t.value = self.mangler.mangle(t.value, self.reserved)
 
         if self.cfg.encode_strings:
+            in_import = False
+            in_import_block = False
             for t in tokens:
-                if t.kind == "STRING" and len(t.value) > 4:
+                if t.kind == "NAME" and t.value == "import":
+                    in_import = True
+                elif in_import and t.kind == "OTHER" and t.value == "(":
+                    in_import_block = True
+                elif in_import_block and t.kind == "OTHER" and t.value == ")":
+                    in_import = False
+                    in_import_block = False
+                elif in_import and not in_import_block and t.kind == "NEWLINE":
+                    in_import = False
+                elif t.kind == "STRING" and len(t.value) > 4 and not in_import:
                     t.value = self._encode_string(t.value)
 
         if self.cfg.encode_integers:
@@ -773,16 +891,32 @@ class GoObfuscator(TokenObfuscator):
     def _inject_dead_code(self, code: str) -> str:
         lines = code.split("\n")
         result: List[str] = []
+        depth = 0
+        in_func = False
         for line in lines:
-            result.append(line)
             s = line.strip()
+            
+            if "{" in line:
+                depth += line.count("{")
+                if s.startswith("func "):
+                    in_func = True
+            if "}" in line:
+                depth -= line.count("}")
+                if depth <= 0:
+                    in_func = False
+
             if not s or s.endswith("{") or s.endswith("}"):
+                result.append(line)
                 continue
-            if self.rng.random() < self.cfg.dead_code_density:
+                
+            if in_func and depth > 0 and self.rng.random() < self.cfg.dead_code_density:
                 pad = "\t" * max(1, (len(line) - len(line.lstrip())) // 4)
                 cond = opaque_predicate(False, "go", self.rng) if self.cfg.opaque_predicates else f"{self.rng.randint(100,999)}=={self.rng.randint(1000,9999)}"
                 v = self.mangler._gen()
                 result.append(f"{pad}if {cond} {{\n{pad}\t{v}:={self.rng.randint(0,65535)}\n{pad}\t_={v}\n{pad}}}")
+            
+            result.append(line)
+            
         return "\n".join(result)
 
     def _anti_debug_snippet(self) -> Optional[str]:
@@ -791,6 +925,29 @@ class GoObfuscator(TokenObfuscator):
     def _compress(self, code: str) -> str:
         return code
 
+
+
+class CLikeObfuscator(TokenObfuscator):
+    def __init__(self, cfg: ObfConfig, lang: str) -> None:
+        super().__init__(cfg, lang)
+    def _collect_names(self, tokens: List[Token]) -> Set[str]: return set()
+    def _encode_string(self, tv: str) -> str: return tv
+    def _encode_int(self, n: int) -> str:
+        a = self.rng.randint(1, 1000)
+        return f"({n + a}-{a})"
+    def _inject_dead_code(self, code: str) -> str: return code
+    def _anti_debug_snippet(self) -> Optional[str]: return None
+    def _compress(self, code: str) -> str: return code
+
+class AsmObfuscator(TokenObfuscator):
+    def __init__(self, cfg: ObfConfig) -> None:
+        super().__init__(cfg, "assembly")
+    def _collect_names(self, tokens: List[Token]) -> Set[str]: return set()
+    def _encode_string(self, tv: str) -> str: return tv
+    def _encode_int(self, n: int) -> str: return str(n)
+    def _inject_dead_code(self, code: str) -> str: return code
+    def _anti_debug_snippet(self) -> Optional[str]: return None
+    def _compress(self, code: str) -> str: return code
 
 # ═══════════════════════════════════════════
 # ─── SYNTAX CONVERTER (experimental) ───
@@ -1042,6 +1199,10 @@ def obfuscate(source: str, lang: str, cfg: ObfConfig, target_lang: Optional[str]
         return JSObfuscator(cfg).obfuscate(source)
     elif lang == "go":
         return GoObfuscator(cfg).obfuscate(source)
+    elif lang in ("c", "cpp", "csharp", "java"):
+        return CLikeObfuscator(cfg, lang).obfuscate(source)
+    elif lang == "assembly":
+        return AsmObfuscator(cfg).obfuscate(source)
     return source
 
 
@@ -1177,8 +1338,8 @@ def main() -> None:
     io.add_argument("-r", "--recursive", action="store_true", help="Recurse subdirectories")
 
     lg = parser.add_argument_group("language")
-    lg.add_argument("-l", "--lang", choices=["python", "javascript", "go"], help="Source language")
-    lg.add_argument("--target", choices=["python", "javascript", "go"], help="Cross-compile target (experimental)")
+    lg.add_argument("-l", "--lang", choices=["python", "javascript", "go", "c", "cpp", "csharp", "java", "assembly"], help="Source language")
+    lg.add_argument("--target", choices=["python", "javascript", "go", "c", "cpp", "csharp", "java", "assembly"], help="Cross-compile target (experimental)")
 
     parser.add_argument("-p", "--preset", choices=["light", "medium", "heavy", "paranoid", "fortress"])
 
@@ -1195,6 +1356,7 @@ def main() -> None:
     tech.add_argument("--opaque-predicates", action="store_true", default=None)
     tech.add_argument("--mba", action="store_true", default=None)
     tech.add_argument("--string-array", action="store_true", default=None)
+    tech.add_argument("--control-flow-flatten", action="store_true", default=None)
     tech.add_argument("--anti-debug", action="store_true", default=None)
     tech.add_argument("--compress", action="store_true", default=None)
     tech.add_argument("--strip-comments", action="store_true", default=None)
@@ -1223,6 +1385,7 @@ def main() -> None:
         "opaque_predicates": args.opaque_predicates,
         "mba_encoding": args.mba,
         "string_array": args.string_array,
+        "control_flow_flatten": args.control_flow_flatten,
         "anti_debug": args.anti_debug,
         "compress": args.compress,
         "strip_comments": args.strip_comments,
