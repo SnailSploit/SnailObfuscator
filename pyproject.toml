@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snailobfuscator"
+version = "3.1.0"
+description = "Multi-language code obfuscation engine — AST + polymorphic bytecode VM for Python, token-based for JS/Go/C/C++/C#/Java/asm"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Kai Aizen", email = "kai.aizen.dev@gmail.com" }]
+keywords = ["obfuscation", "ast", "bytecode", "virtualization", "security", "reverse-engineering", "ctf"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Code Generators",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://snailsploit.com"
+Repository = "https://github.com/SnailSploit/SnailObfuscator"
+Issues = "https://github.com/SnailSploit/SnailObfuscator/issues"
+
+[project.scripts]
+snailobfuscator = "snailobfuscator:main"
+
+[tool.setuptools]
+py-modules = ["snailobfuscator"]
