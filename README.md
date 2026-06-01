@@ -7,7 +7,7 @@
 
 **Multi-language code obfuscation engine by [SnailSploit](https://snailsploit.com)**
 
-AST-based Python • Token-based JS/Go • Zero dependencies • Single file
+AST-based Python • Token-based JS/Go/C/C++/C#/Java/asm • Polymorphic bytecode VM • Zero dependencies • Single file
 
 ---
 
@@ -17,11 +17,15 @@ SnailObfuscator uses structurally-aware engines instead of regex string hacking:
 
 | Language | Engine | Guarantee |
 |----------|--------|-----------|
-| Python | `ast.NodeTransformer` | Syntactically valid output via `ast.unparse()` |
+| Python | `ast.NodeTransformer` + bytecode VM | Syntactically valid output via `ast.unparse()`; virtualized functions execute on a polymorphic stack VM |
 | JavaScript | Token-based lexer | Strings and comments are never mangled |
 | Go | Token-based lexer | Strings and comments are never mangled |
+| C / C++ / C# / Java | Token-based lexer with conservative declaration heuristic | Output still compiles; only identifiers we can prove are user-declared get mangled |
+| Assembly (NASM) | Token-based lexer | Mangles local labels (`.L`, `_local`), preserves mnemonics and registers |
 
 **Why this matters:** Regex-based obfuscators break on edge cases like `"class Foo: # not a comment"` (parsed as code), `myself_score` (partially matched by `self.` replacement), or `print("nested \"quotes\" are hard")` (string boundary confusion). SnailObfuscator's AST/tokenizer approach is structurally immune to all of these.
+
+**Why the VM matters:** Name mangling and string encoding can be reversed by anyone with `strings` + a regex. Virtualization lifts a function's logic into a custom bytecode that runs on an interpreter embedded in the output — reverse engineers must reconstruct the entire instruction set from the dispatch table before they can read what the code does. The instruction set is re-randomised on every build, so two obfuscation runs over the same input produce genuinely different VMs.
 
 ## Install
 
@@ -64,7 +68,7 @@ python3 snailobfuscator.py -i script.py --preset heavy --seed 42
 | `light` | Name mangling, comment stripping | Quick anonymization |
 | `medium` | + string encoding, dead code (20%) | General distribution |
 | `heavy` | + integer encoding, anti-debug, MBA, opaque predicates | Commercial protection |
-| `paranoid` | + string array, homoglyphs | Maximum obfuscation |
+| `paranoid` | + string array, homoglyphs, control-flow flattening, **bytecode VM** | Maximum obfuscation |
 | `fortress` | Everything maxed + compression | Single-line output blob |
 
 ## Techniques (9)
@@ -145,6 +149,45 @@ Injects runtime detection for debuggers:
 Wraps entire output in a self-extracting compressed payload:
 - **Python:** `import zlib,base64;exec(zlib.decompress(base64.b64decode("...")).decode())`
 - **JavaScript:** `eval(atob("..."))`
+
+### Bytecode VM (`--virtualize`) — Python only
+
+Compiles eligible Python functions into a custom **stack-based bytecode** and emits a minimal interpreter that executes it. The opcode numbering is randomly permuted on every build, so the same function compiled twice produces two structurally different bytecode programs running on two structurally different VMs.
+
+```python
+# before
+def factorial(n):
+    if n == 0: return 1
+    return n * factorial(n - 1)
+
+# after --virtualize
+def factorial(n):
+    return _vm_7bd0c8(_BC_7a805f17, _K_7a805f17, [n], globals())
+```
+
+The `_BC_*` array is the bytecode (a list of `(opcode, arg)` tuples) and `_K_*` is the constant pool — neither resembles the original control flow under any static analysis.
+
+**Eligible functions:** top-level `def` whose body contains only assignments, augmented assignments, `if`/`while`, `return`, arithmetic, comparisons, boolean ops, and function calls. Functions using `try`/`with`/`yield`/comprehensions/decorators/`*args`/classes are left as regular obfuscated source.
+
+### Obfuscation metrics (`--metrics`)
+
+Prints quantitative metrics after each file:
+
+```
+lines:                  22 -> 80
+bytes:                  375 -> 3551  (9.47x)
+shannon entropy:        4.275 -> 4.707  (Δ +0.432)
+unique identifiers:     19 -> 64
+avg identifier length:  5.58 -> 4.27
+identifier transform:   42.1%
+obfuscation score:      56/100
+```
+
+The score is a 0-100 heuristic combining identifier transformation rate, entropy delta, size growth, and the presence of advanced techniques (string encoding, VM, compression). It's a signal, not a guarantee.
+
+### Behavioral verification (`--verify`)
+
+Runs the original and obfuscated programs and compares stdout + exit code. If they differ, the obfuscation is reported as broken — useful in CI to catch regressions before shipping. Supported for Python, JavaScript, and Go.
 
 ## Syntax Converter (Experimental)
 
@@ -229,17 +272,30 @@ It's explicitly marked experimental and renamed from "transpiler" to set correct
 ## Project Structure
 
 ```
-snailobfuscator.py    # Single-file, zero-dependency CLI (1,295 lines)
-├── ObfConfig         # @dataclass configuration
-├── NameMangler       # 4-style name generation
-├── Tokenizer         # Context-aware lexer for JS/Go
-├── PythonObfuscator  # ast.NodeTransformer engine
-├── JSObfuscator      # Token-based JS engine
-├── GoObfuscator      # Token-based Go engine
-├── syntax_convert()  # Experimental cross-language conversion
-├── obfuscate()       # Orchestrator / dispatch
-└── main()            # CLI (argparse, batch, watch, stdin)
+snailobfuscator.py     # Single-file, zero-dependency CLI
+├── ObfConfig          # @dataclass configuration
+├── NameMangler        # 4-style name generation (homoglyphs are NFKC-stable)
+├── Tokenizer          # Context-aware lexer (JS, Go, C-family, assembly)
+├── PythonVM           # Stack-based bytecode VM with polymorphic opcode permutation
+├── PythonObfuscator   # ast.NodeTransformer engine + virtualization
+├── JSObfuscator       # Token-based JS engine
+├── GoObfuscator       # Token-based Go engine
+├── CFamilyObfuscator  # Token-based engine for C, C++, C#, Java
+├── AsmObfuscator      # Token-based engine for assembly (local labels only)
+├── Metrics            # Entropy, identifier transformation, obfuscation score
+├── verify_equivalence # Runs original + obfuscated, diffs output
+├── syntax_convert()   # Experimental cross-language conversion
+├── obfuscate()        # Orchestrator / dispatch
+└── main()             # CLI (argparse, batch, watch, stdin)
 ```
+
+## Test suite
+
+```bash
+python3 -m unittest test_suite -v
+```
+
+Tests cover Python presets, JavaScript/Go presets, C/C++/Java compile-and-run, VM correctness for factorial and loop-based Fibonacci, polymorphism, metrics, and behavioral verification.
 
 ## License
 
