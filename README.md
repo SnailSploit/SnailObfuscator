@@ -45,19 +45,26 @@ git clone https://github.com/snailsploit/snailobfuscator.git
 # Obfuscate a Python file with the medium preset
 python3 snailobfuscator.py -i script.py -o out.py --preset medium
 
+# Maximum-strength Python (includes bytecode VM) + verify equivalence
+python3 snailobfuscator.py -i app.py --preset paranoid --metrics --verify
+
+# Obfuscate a C program — output still compiles with gcc
+python3 snailobfuscator.py -i portscanner.c --preset medium
+gcc -o portscanner.obf portscanner.obf.c
+
 # Obfuscate a JS file with heavy preset
 python3 snailobfuscator.py -i app.js --preset heavy
 
-# Batch process a directory
+# Batch process a directory (picks up .py/.js/.go/.c/.cpp/.cs/.java/.asm)
 python3 snailobfuscator.py -d ./src -o ./dist --preset paranoid -r
 
 # Watch mode (auto-obfuscate on file changes)
 python3 snailobfuscator.py -d ./src -o ./dist --preset heavy --watch
 
 # Pipe from stdin
-cat script.py | python3 snailobfuscator.py --lang python --preset light
+cat script.py | python3 snailobfuscator.py --lang python --preset light -q
 
-# Reproducible output with seed
+# Reproducible (non-polymorphic) output with seed
 python3 snailobfuscator.py -i script.py --preset heavy --seed 42
 ```
 
@@ -210,8 +217,8 @@ Supported conversions: `def`↔`function`, `self.`↔`this.`, f-strings↔templa
 
 ```
 usage: snailobfuscator [-h] [-i INPUT] [-d DIR] [-o OUTPUT] [-r]
-                       [-l {python,javascript,go}]
-                       [--target {python,javascript,go}]
+                       [-l {python,javascript,go,c,cpp,csharp,java,assembly}]
+                       [--target {python,javascript,go,c,cpp,csharp,java,assembly}]
                        [-p {light,medium,heavy,paranoid,fortress}]
                        [--mangle] [--no-mangle]
                        [--name-style {hex,il,oo,homoglyph}]
@@ -219,24 +226,60 @@ usage: snailobfuscator [-h] [-i INPUT] [-d DIR] [-o OUTPUT] [-r]
                        [--string-method {random,b64,hex,chr,xor}]
                        [--encode-integers] [--dead-code]
                        [--dead-density FLOAT] [--opaque-predicates]
-                       [--mba] [--string-array] [--anti-debug]
-                       [--compress] [--strip-comments]
-                       [--strip-docstrings] [--seed INT]
-                       [-w] [-q]
+                       [--mba] [--string-array] [--control-flow-flatten]
+                       [--virtualize] [--anti-debug] [--compress]
+                       [--strip-comments] [--strip-docstrings]
+                       [--seed INT]
+                       [-w] [-q] [--metrics] [--verify]
 ```
+
+### Input / output
 
 | Flag | Description |
 |------|-------------|
-| `-i` / `--input` | Input file path |
+| `-i` / `--input` | Input file (or read from stdin if omitted) |
 | `-d` / `--dir` | Input directory (batch mode) |
 | `-o` / `--output` | Output file or directory |
-| `-r` / `--recursive` | Recurse into subdirectories |
-| `-l` / `--lang` | Source language (auto-detected from extension) |
-| `--target` | Syntax-convert to target language (experimental) |
-| `-p` / `--preset` | Obfuscation preset |
-| `-w` / `--watch` | Watch mode (re-obfuscate on file changes) |
-| `-q` / `--quiet` | Suppress banner and stats |
-| `--seed` | Random seed for reproducible output |
+| `-r` / `--recursive` | Recurse into subdirectories (batch mode) |
+
+### Language
+
+| Flag | Description |
+|------|-------------|
+| `-l` / `--lang` | Source language (auto-detected from `.py`/`.js`/`.go`/`.c`/`.cpp`/`.cs`/`.java`/`.asm`) |
+| `--target` | Syntax-convert to target language before obfuscating (experimental) |
+| `-p` / `--preset` | Obfuscation preset (default: `medium`) |
+
+### Techniques
+
+| Flag | Description |
+|------|-------------|
+| `--mangle` / `--no-mangle` | Enable or disable identifier mangling |
+| `--name-style {hex,il,oo,homoglyph}` | Style for mangled names |
+| `--encode-strings` / `--no-encode-strings` | Encode string literals |
+| `--string-method {random,b64,hex,chr,xor}` | String encoding method |
+| `--encode-integers` | Transform integer literals into arithmetic expressions |
+| `--dead-code` | Inject unreachable code blocks |
+| `--dead-density FLOAT` | Dead-code injection probability per insertion point (0.0–1.0) |
+| `--opaque-predicates` | Use mathematically-complex always-false conditions for dead code |
+| `--mba` | Mixed Boolean-Arithmetic encoding on +/- between variables (Python) |
+| `--string-array` | Extract all strings into a rotated array with accessor (Python) |
+| `--control-flow-flatten` | Flatten function bodies into a state-machine while-loop (Python) |
+| `--virtualize` | Compile eligible Python functions to a polymorphic bytecode VM |
+| `--anti-debug` | Inject runtime debugger detection (Python/JS) |
+| `--compress` | Wrap output in a self-extracting compressed payload (Python/JS) |
+| `--strip-comments` | Remove comments from the output |
+| `--strip-docstrings` | Remove docstrings from the output (Python) |
+| `--seed INT` | Seed RNG for reproducible (non-polymorphic) output |
+
+### Modes
+
+| Flag | Description |
+|------|-------------|
+| `-w` / `--watch` | Re-obfuscate automatically on file changes |
+| `-q` / `--quiet` | Suppress banner and progress output |
+| `--metrics` | Print obfuscation metrics (entropy, score, identifier transform rate) |
+| `--verify` | Run original + obfuscated, compare stdout/exit code (py/js/go) |
 
 ## Examples
 
@@ -245,11 +288,17 @@ usage: snailobfuscator [-h] [-i INPUT] [-d DIR] [-o OUTPUT] [-r]
 python3 snailobfuscator.py -i app.py --mangle --name-style homoglyph \
     --encode-strings --string-method xor --mba --dead-code --dead-density 0.6
 
-# Batch with watch
+# Virtualize Python functions only (no other transforms)
+python3 snailobfuscator.py -i math.py --virtualize --no-encode-strings
+
+# C with metrics + a behavioral check (need gcc on PATH; verify limited to py/js/go)
+python3 snailobfuscator.py -i hello.c --preset medium --metrics
+
+# Batch a polyglot tree with watch
 python3 snailobfuscator.py -d ./src -o ./dist --preset heavy -r --watch
 
-# Quiet mode for CI/CD pipelines
-python3 snailobfuscator.py -i main.py -o main.obf.py --preset medium -q
+# Quiet mode for CI/CD pipelines, with a verify gate
+python3 snailobfuscator.py -i main.py -o main.obf.py --preset paranoid --verify -q
 
 # Cross-compile and obfuscate
 python3 snailobfuscator.py -i server.py --target javascript --preset heavy -o server.obf.js
@@ -260,11 +309,17 @@ python3 snailobfuscator.py -i server.py --target javascript --preset heavy -o se
 **Why AST for Python?**
 Python's `ast` module is in the standard library and guarantees syntactically valid output via `ast.unparse()`. Every transformation (name mangling, string encoding, integer encoding, dead code injection, MBA encoding) operates on AST nodes. It is structurally impossible to generate mismatched parentheses, indentation errors, or accidentally mangle identifiers inside string literals.
 
-**Why a tokenizer for JS/Go?**
-Without adding npm/Go dependencies, a full AST isn't available. The tokenizer splits source into typed tokens (`STRING`, `COMMENT`, `NAME`, `NUMBER`, etc.) and transformations only operate on the correct token type. This prevents the most common regex failure mode: mangling identifiers that appear inside strings or comments.
+**Why a tokenizer for JS/Go/C/C++/C#/Java?**
+Without depending on a full parser for each language, a context-aware tokenizer is enough to safely mangle identifiers, encode strings, and inject dead code. The tokenizer splits source into typed tokens (`STRING`, `COMMENT`, `NAME`, `NUMBER`, etc.) and transformations only operate on the correct token type. For C-family languages we use a conservative declaration heuristic — only NAMEs preceded by a known type/qualifier keyword AND followed by `(`/`;`/`=`/`,`/`[`/`<` get mangled — so the output is guaranteed to compile. NAMEs at member-access positions (preceded by `.` or `->`) are never mangled, so `struct { int fd; } x = { .fd = 1 }` and JS property access don't get broken.
 
 **Why not mangle all attributes?**
 Python lacks static type information at the source level. If a user defines `count = 0` and also calls `my_list.count(1)`, a naive attribute mangler would rename both — breaking the built-in method call. SnailObfuscator scopes attribute mangling to methods defined inside user classes and `self.X` assignments only.
+
+**Why the bytecode VM (Python)?**
+Name mangling, string encoding, and dead code can all be undone by anyone with `strings`, a Python decompiler, or a careful regex. A virtualized function is harder to reverse: the reader has to reconstruct the entire instruction set from the dispatch table before they understand what the code does. Because opcode numbers are randomly permuted on every build, the VM is also polymorphic — two builds of the same source aren't even byte-similar in the dispatch table.
+
+**Why are homoglyph names NFKC-normalised?**
+Python normalises identifiers at parse time using NFKC, but does not normalise string literals. If the mangler emits `_ϲ…` (U+03F2), the parsed identifier becomes `_ς…` (U+03C2) but the literal `'_ϲ…'` does not — so a `globals()` lookup keyed on the string would fail. The homoglyph table is curated to only contain NFKC-stable characters, and the VM patches LOAD_GLOBAL constants through `unicodedata.normalize("NFKC", ...)` as belt-and-braces.
 
 **Why keep the syntax converter?**
 It's explicitly marked experimental and renamed from "transpiler" to set correct expectations. For simple scripts, it produces usable output. For complex code, it's a starting point that needs manual correction. Removing it entirely would remove a genuinely useful feature for the common case.

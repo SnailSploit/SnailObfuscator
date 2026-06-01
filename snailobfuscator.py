@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """
-SnailObfuscator v3.0 CLI — Multi-language Code Obfuscation Engine
+SnailObfuscator v3.1 CLI — Multi-language Code Obfuscation Engine
 by SnailSploit
 
-AST-based Python • Token-based JS/Go • 9 techniques • cross-compile • batch/watch
+  Python     AST transformer + polymorphic bytecode VM
+  JS/Go      Token-based lexer
+  C/C++/C#/Java   Token-based lexer with declaration heuristic
+  Assembly   Token-based lexer (local labels only)
+
+Techniques: name mangling, string encoding (b64/hex/chr/xor), integer encoding,
+dead code, opaque predicates, MBA, string array, control-flow flattening,
+bytecode virtualization, anti-debug, compression — plus metrics + verify modes.
 """
 from __future__ import annotations
 
@@ -2109,68 +2116,104 @@ def watch_mode(input_dir: Path, output_dir: Path, lang: Optional[str], cfg: ObfC
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="snailobfuscator",
-        description="🐌 SnailObfuscator v3.0 — AST-based Python, Token-based JS/Go Obfuscation Engine",
+        description="🐌 SnailObfuscator v3.1 — Multi-language obfuscation engine (Python/JS/Go/C/C++/C#/Java/asm)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=textwrap.dedent("""\
         presets:
           light     Name mangling + comment stripping
           medium    + string encoding + dead code (20%%)
           heavy     + integer encoding + anti-debug + MBA + opaque predicates
-          paranoid  + string array + homoglyphs
+          paranoid  + string array + homoglyphs + control-flow flatten + VM
           fortress  Everything maxed + compression
 
         architecture:
-          Python  → ast.NodeTransformer (guaranteed valid syntax)
-          JS/Go   → Token-based (strings/comments never mangled)
+          Python         ast.NodeTransformer + polymorphic bytecode VM
+          JS / Go        Token-based (strings/comments never mangled)
+          C / C++ / C#   Token-based with declaration heuristic (output compiles)
+          Java           Token-based with declaration heuristic
+          Assembly       Token-based (mangles only local labels)
+
+        modes:
+          --metrics      Print obfuscation metrics (entropy, score, growth)
+          --verify       Run original + obfuscated, diff stdout (py/js/go)
+          --watch        Re-obfuscate on file change
+          --quiet        Suppress banner and stats (for CI)
 
         examples:
           %(prog)s -i script.py -o out.py --preset medium
-          %(prog)s -i app.js --preset heavy --target python
-          %(prog)s -d ./src -o ./dist --preset paranoid --watch
-          %(prog)s -i main.go --mangle --encode-strings --method xor
+          %(prog)s -i app.py --preset paranoid --metrics --verify
+          %(prog)s -i hello.c --preset medium
+          %(prog)s -i math.py --virtualize --mangle --name-style homoglyph
+          %(prog)s -d ./src -o ./dist --preset heavy -r --watch
+          cat main.py | %(prog)s --lang python --preset light -q
         """))
 
+    LANG_CHOICES = ["python", "javascript", "go", "c", "cpp", "csharp", "java", "assembly"]
+
     io = parser.add_argument_group("input/output")
-    io.add_argument("-i", "--input", type=Path, help="Input file")
+    io.add_argument("-i", "--input", type=Path, help="Input file (or read from stdin if omitted)")
     io.add_argument("-d", "--dir", type=Path, help="Input directory (batch mode)")
     io.add_argument("-o", "--output", type=Path, help="Output file or directory")
-    io.add_argument("-r", "--recursive", action="store_true", help="Recurse subdirectories")
+    io.add_argument("-r", "--recursive", action="store_true", help="Recurse into subdirectories (batch mode)")
 
     lg = parser.add_argument_group("language")
-    lg.add_argument("-l", "--lang", choices=["python", "javascript", "go", "c", "cpp", "csharp", "java", "assembly"], help="Source language")
-    lg.add_argument("--target", choices=["python", "javascript", "go", "c", "cpp", "csharp", "java", "assembly"], help="Cross-compile target (experimental)")
+    lg.add_argument("-l", "--lang", choices=LANG_CHOICES,
+                    help="Source language (auto-detected from file extension)")
+    lg.add_argument("--target", choices=LANG_CHOICES,
+                    help="Syntax-convert to target language before obfuscating (experimental)")
 
-    parser.add_argument("-p", "--preset", choices=["light", "medium", "heavy", "paranoid", "fortress"])
+    parser.add_argument("-p", "--preset", choices=["light", "medium", "heavy", "paranoid", "fortress"],
+                        help="Obfuscation preset (default: medium)")
 
     tech = parser.add_argument_group("techniques")
-    tech.add_argument("--mangle", action="store_true", default=None)
-    tech.add_argument("--no-mangle", action="store_true")
-    tech.add_argument("--name-style", choices=["hex", "il", "oo", "homoglyph"])
-    tech.add_argument("--encode-strings", action="store_true", default=None)
-    tech.add_argument("--no-encode-strings", action="store_true")
-    tech.add_argument("--string-method", choices=["random", "b64", "hex", "chr", "xor"])
-    tech.add_argument("--encode-integers", action="store_true", default=None)
-    tech.add_argument("--dead-code", action="store_true", default=None)
-    tech.add_argument("--dead-density", type=float)
-    tech.add_argument("--opaque-predicates", action="store_true", default=None)
-    tech.add_argument("--mba", action="store_true", default=None)
-    tech.add_argument("--string-array", action="store_true", default=None)
-    tech.add_argument("--control-flow-flatten", action="store_true", default=None)
+    tech.add_argument("--mangle", action="store_true", default=None,
+                      help="Mangle user-defined identifiers")
+    tech.add_argument("--no-mangle", action="store_true",
+                      help="Disable name mangling (overrides preset)")
+    tech.add_argument("--name-style", choices=["hex", "il", "oo", "homoglyph"],
+                      help="Style for mangled names (hex: _0x001a, il: _Il1IlI1, oo: _O0oO0Oo, homoglyph: Unicode lookalikes)")
+    tech.add_argument("--encode-strings", action="store_true", default=None,
+                      help="Encode string literals")
+    tech.add_argument("--no-encode-strings", action="store_true",
+                      help="Disable string encoding (overrides preset)")
+    tech.add_argument("--string-method", choices=["random", "b64", "hex", "chr", "xor"],
+                      help="String encoding method")
+    tech.add_argument("--encode-integers", action="store_true", default=None,
+                      help="Transform integer literals into equivalent arithmetic expressions")
+    tech.add_argument("--dead-code", action="store_true", default=None,
+                      help="Inject unreachable code blocks")
+    tech.add_argument("--dead-density", type=float,
+                      help="Dead-code injection probability per insertion point (0.0–1.0)")
+    tech.add_argument("--opaque-predicates", action="store_true", default=None,
+                      help="Use mathematically-complex always-false conditions for dead code")
+    tech.add_argument("--mba", action="store_true", default=None,
+                      help="Mixed Boolean-Arithmetic encoding on +/- between variables (Python only)")
+    tech.add_argument("--string-array", action="store_true", default=None,
+                      help="Extract all strings into a rotated array with an accessor function")
+    tech.add_argument("--control-flow-flatten", action="store_true", default=None,
+                      help="Flatten function bodies into a state-machine while-loop (Python only)")
     tech.add_argument("--virtualize", action="store_true", default=None,
                       help="Compile eligible Python functions to a polymorphic bytecode VM")
-    tech.add_argument("--anti-debug", action="store_true", default=None)
-    tech.add_argument("--compress", action="store_true", default=None)
-    tech.add_argument("--strip-comments", action="store_true", default=None)
-    tech.add_argument("--strip-docstrings", action="store_true", default=None)
-    tech.add_argument("--seed", type=int)
+    tech.add_argument("--anti-debug", action="store_true", default=None,
+                      help="Inject runtime debugger detection (Python/JS)")
+    tech.add_argument("--compress", action="store_true", default=None,
+                      help="Wrap output in a self-extracting compressed payload (Python/JS)")
+    tech.add_argument("--strip-comments", action="store_true", default=None,
+                      help="Remove comments from the output")
+    tech.add_argument("--strip-docstrings", action="store_true", default=None,
+                      help="Remove docstrings from the output (Python only)")
+    tech.add_argument("--seed", type=int,
+                      help="Random seed for reproducible (non-polymorphic) output")
 
     modes = parser.add_argument_group("modes")
-    modes.add_argument("-w", "--watch", action="store_true")
-    modes.add_argument("-q", "--quiet", action="store_true")
+    modes.add_argument("-w", "--watch", action="store_true",
+                       help="Watch input for changes and re-obfuscate automatically")
+    modes.add_argument("-q", "--quiet", action="store_true",
+                       help="Suppress banner and progress output")
     modes.add_argument("--metrics", action="store_true",
-                       help="Print obfuscation metrics (entropy, score, etc.)")
+                       help="Print obfuscation metrics (entropy, score, identifier transform rate)")
     modes.add_argument("--verify", action="store_true",
-                       help="Run original and obfuscated, compare stdout/exit code")
+                       help="Run original and obfuscated, compare stdout/exit code (py/js/go)")
 
     args = parser.parse_args()
 
@@ -2206,15 +2249,19 @@ def main() -> None:
         preset_name = args.preset or "medium"
         active = [k for k, v in cfg.__dict__.items() if v is True]
         print(f"  {C.DIM}Preset:{C.RESET} {C.BOLD}{preset_name}{C.RESET}  {C.DIM}Techniques:{C.RESET} {', '.join(active)}")
-        print(f"  {C.DIM}Engine:{C.RESET} AST(py) + Token(js/go)")
+        print(f"  {C.DIM}Engine:{C.RESET} AST+VM(py) · Token(js/go/c/cpp/cs/java/asm)")
         if args.target:
             print(f"  {C.PINK}Syntax-convert → {args.target} (experimental){C.RESET}")
         print()
 
+    # Default extension set when --lang isn't supplied — covers every language
+    # the engine can detect, in priority order.
+    DEFAULT_EXTS = [".py", ".js", ".go", ".c", ".cpp", ".cs", ".java", ".asm"]
+
     if args.watch:
         wd = args.dir or (args.input.parent if args.input else Path("."))
         od = args.output or wd / "obfuscated"
-        exts = [LANG_EXTENSIONS.get(args.lang, ".py")] if args.lang else [".py", ".js", ".go"]
+        exts = [LANG_EXTENSIONS.get(args.lang, ".py")] if args.lang else DEFAULT_EXTS
         watch_mode(wd, od, args.lang, cfg, args.target, exts, args.quiet,
                    show_metrics=args.metrics, do_verify=args.verify)
         return
@@ -2222,7 +2269,7 @@ def main() -> None:
     if args.dir:
         input_dir, output_dir = args.dir, args.output or args.dir / "obfuscated"
         output_dir.mkdir(parents=True, exist_ok=True)
-        exts = [LANG_EXTENSIONS.get(args.lang)] if args.lang else [".py", ".js", ".go"]
+        exts = [LANG_EXTENSIONS.get(args.lang)] if args.lang else DEFAULT_EXTS
         glob_fn = input_dir.rglob if args.recursive else input_dir.glob
         files: List[Path] = []
         for ext in exts:
