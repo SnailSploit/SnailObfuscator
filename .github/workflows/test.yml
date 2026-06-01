@@ -1,0 +1,64 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Go (for go run in tests)
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Set up Node (for node in tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Java (for javac/java in tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install build toolchain + strace (for C anti-debug test)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends gcc g++ strace
+
+      - name: Show versions
+        run: |
+          python --version
+          gcc --version | head -1
+          g++ --version | head -1
+          javac -version
+          go version
+          node --version
+
+      - name: Run test suite
+        run: python -m unittest test_suite -v
+
+      - name: Smoke-test pip install + console script
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          snailobfuscator -i test.py -o /tmp/_ci.py --preset heavy --metrics-json | python -c "import sys,json; m=json.loads(sys.stdin.read()); assert m['obfuscation_score']>0, m; print('score', m['obfuscation_score'])"
+          python /tmp/_ci.py > /tmp/_ci.out
+          diff <(python test.py) /tmp/_ci.out

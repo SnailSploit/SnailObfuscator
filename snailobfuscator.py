@@ -471,9 +471,11 @@ class PythonVM:
         "CALL", "RETURN", "POP", "DUP",
     ]
 
-    # AST nodes that compile_function() can handle
+    # AST nodes that compile_function() can handle. `For` is supported when
+    # the iterable is a literal `range(...)` call — lowered to a while loop
+    # at compile time so no extra opcodes are needed.
     _SUPPORTED = (
-        ast.FunctionDef, ast.Return, ast.If, ast.While, ast.Pass,
+        ast.FunctionDef, ast.Return, ast.If, ast.While, ast.For, ast.Pass,
         ast.Assign, ast.AugAssign, ast.Expr,
         ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp,
         ast.Name, ast.Constant, ast.Call,
@@ -482,6 +484,34 @@ class PythonVM:
         ast.Not, ast.USub, ast.UAdd, ast.And, ast.Or,
         ast.Load, ast.Store, ast.arguments, ast.arg,
     )
+
+    @staticmethod
+    def _is_range_for(node: ast.For) -> bool:
+        """`for <var> in range(...)` with no `else` clause and a Name target."""
+        return (
+            isinstance(node.target, ast.Name)
+            and not node.orelse
+            and isinstance(node.iter, ast.Call)
+            and isinstance(node.iter.func, ast.Name)
+            and node.iter.func.id == "range"
+            and not node.iter.keywords
+            and 1 <= len(node.iter.args) <= 3
+        )
+
+    @staticmethod
+    def _literal_int(node: ast.expr) -> Optional[int]:
+        """Return the integer value if `node` is a literal int — handling the
+        common UnaryOp(USub, Constant(n)) form Python parses negatives into."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+                and not isinstance(node.value, bool):
+            return node.value
+        if (isinstance(node, ast.UnaryOp)
+                and isinstance(node.op, ast.USub)
+                and isinstance(node.operand, ast.Constant)
+                and isinstance(node.operand.value, int)
+                and not isinstance(node.operand.value, bool)):
+            return -node.operand.value
+        return None
 
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
@@ -515,6 +545,11 @@ class PythonVM:
                         return False
                 if isinstance(node, ast.Compare) and len(node.ops) != 1:
                     return False
+                if isinstance(node, ast.For):
+                    # Only `for var in range(...)` is virtualizable; anything
+                    # else needs full iterator protocol support.
+                    if not self._is_range_for(node):
+                        return False
                 if isinstance(node, ast.Call):
                     if node.keywords or not isinstance(node.func, ast.Name):
                         return False
@@ -639,6 +674,54 @@ class PythonVM:
                 emit("JUMP", start)
                 patch_target(jif, len(instructions))
                 # while-else is not supported (would have failed eligibility)
+            elif isinstance(node, ast.For):
+                # Lowering: `for var in range(args)` becomes
+                #   var = start; _limit = stop
+                #   while var < _limit: <body>; var = var + step
+                # Step sign matters: with negative step we flip the comparison.
+                args = node.iter.args  # type: ignore[union-attr]
+                if len(args) == 1:
+                    start_expr = ast.Constant(value=0)
+                    stop_expr = args[0]
+                    step_value: Any = 1
+                    step_expr: ast.expr = ast.Constant(value=1)
+                elif len(args) == 2:
+                    start_expr, stop_expr = args
+                    step_value = 1
+                    step_expr = ast.Constant(value=1)
+                else:
+                    start_expr, stop_expr, step_expr = args
+                    step_value = self._literal_int(step_expr)
+                var = node.target.id  # type: ignore[union-attr]
+                var_idx = add_local(var)
+                limit_idx = add_local(f"__lim_{var}")
+                # var = start_expr
+                expr(start_expr)
+                emit("STORE_LOCAL", var_idx)
+                # _limit = stop_expr
+                expr(stop_expr)
+                emit("STORE_LOCAL", limit_idx)
+                # loop_top:
+                loop_top = len(instructions)
+                emit("LOAD_LOCAL", var_idx)
+                emit("LOAD_LOCAL", limit_idx)
+                # Compile-time decision on direction. Unknown step → assume
+                # positive (matches Python's most common case); the
+                # eligibility check accepts only literals so this is rare.
+                if step_value is not None and step_value < 0:
+                    emit("GT")
+                else:
+                    emit("LT")
+                jif = emit("JUMP_IF_FALSE", 0)
+                for s in node.body:
+                    stmt(s)
+                # var = var + step
+                emit("LOAD_LOCAL", var_idx)
+                expr(step_expr)
+                emit("ADD")
+                emit("STORE_LOCAL", var_idx)
+                emit("JUMP", loop_top)
+                patch_target(jif, len(instructions))
             elif isinstance(node, ast.Expr):
                 expr(node.value)
                 emit("POP")
@@ -1539,7 +1622,18 @@ class CFamilyObfuscator(TokenObfuscator):
         return "\n".join(result)
 
     def _anti_debug_snippet(self) -> Optional[str]:
-        return None
+        # ptrace(PTRACE_TRACEME) returns -1 if the process is already being
+        # ptraced (gdb/strace attach). Common Linux anti-debug. Only meaningful
+        # for C/C++ on Linux — skip for Java/C# (no portable equivalent).
+        if self.lang not in ("c", "cpp"):
+            return None
+        return (
+            "#include <sys/ptrace.h>\n"
+            "#include <stdlib.h>\n"
+            "__attribute__((constructor)) static void _sn_ad(void){\n"
+            "    if (ptrace(PTRACE_TRACEME, 0, 1, 0) == -1) { _Exit(1); }\n"
+            "}\n"
+        )
 
     def _compress(self, code: str) -> str:
         return code
@@ -1871,16 +1965,16 @@ class Metrics:
         identifier_transform_rate = removed / max(len(set_orig), 1)
 
         return {
-            "lines": (original.count("\n") + 1, obfuscated.count("\n") + 1),
-            "bytes": (os_, ns),
+            "lines": [original.count("\n") + 1, obfuscated.count("\n") + 1],
+            "bytes": [os_, ns],
             "size_ratio": round(ns / max(os_, 1), 2),
-            "entropy": (round(ho, 3), round(hb, 3)),
+            "entropy": [round(ho, 3), round(hb, 3)],
             "entropy_delta": round(hb - ho, 3),
-            "unique_identifiers": (len(set_orig), len(set_obf)),
-            "avg_identifier_length": (
+            "unique_identifiers": [len(set_orig), len(set_obf)],
+            "avg_identifier_length": [
                 round(sum(len(i) for i in set_orig) / max(len(set_orig), 1), 2),
                 round(sum(len(i) for i in set_obf) / max(len(set_obf), 1), 2),
-            ),
+            ],
             "identifier_transform_rate": round(identifier_transform_rate, 3),
             "obfuscation_score": cls._score(
                 identifier_transform_rate, ho, hb, os_, ns, obfuscated
@@ -2042,7 +2136,8 @@ def print_stats(original: str, obfuscated: str, elapsed: float, path: str,
 
 def process_file(input_path: Path, output_path: Path, lang: str, cfg: ObfConfig,
                  target_lang: Optional[str] = None, quiet: bool = False,
-                 show_metrics: bool = False, do_verify: bool = False) -> bool:
+                 show_metrics: bool = False, metrics_json: bool = False,
+                 do_verify: bool = False) -> bool:
     try:
         source = input_path.read_text(encoding="utf-8")
     except Exception as e:
@@ -2063,7 +2158,15 @@ def process_file(input_path: Path, output_path: Path, lang: str, cfg: ObfConfig,
     if not quiet:
         print_stats(source, result, elapsed, str(out_file), bool(target_lang and target_lang != lang), target_lang or "")
 
-    if show_metrics:
+    if metrics_json:
+        m = Metrics.compute(source, result)
+        m["input"] = str(input_path)
+        m["output"] = str(out_file)
+        m["lang"] = target_lang or lang
+        m["elapsed_ms"] = round(elapsed, 2)
+        # One JSON object per line — friendly to log pipelines and `jq -s`.
+        sys.stdout.write(json.dumps(m) + "\n")
+    elif show_metrics:
         m = Metrics.compute(source, result)
         print(f"  {C.DIM}│  {C.CYAN}metrics:{C.RESET}")
         for ln in Metrics.format(m).splitlines():
@@ -2073,7 +2176,8 @@ def process_file(input_path: Path, output_path: Path, lang: str, cfg: ObfConfig,
         v_lang = target_lang or lang
         passed, msg = verify_equivalence(source, result, v_lang)
         marker = f"{C.GREEN}✓ verify pass{C.RESET}" if passed else f"{C.RED}✗ verify fail{C.RESET}"
-        print(f"  {C.DIM}│  {C.RESET}{marker}: {msg}")
+        if not metrics_json:
+            print(f"  {C.DIM}│  {C.RESET}{marker}: {msg}")
         if not passed:
             return False
     return True
@@ -2081,7 +2185,8 @@ def process_file(input_path: Path, output_path: Path, lang: str, cfg: ObfConfig,
 
 def watch_mode(input_dir: Path, output_dir: Path, lang: Optional[str], cfg: ObfConfig,
                target_lang: Optional[str], extensions: List[str], quiet: bool,
-               show_metrics: bool = False, do_verify: bool = False) -> None:
+               show_metrics: bool = False, metrics_json: bool = False,
+               do_verify: bool = False) -> None:
     print(f"\n  {C.CYAN}👁 Watching {input_dir} for changes...{C.RESET}")
     print(f"  {C.DIM}   Extensions: {', '.join(extensions)}  •  Ctrl+C to stop{C.RESET}\n")
 
@@ -2107,7 +2212,9 @@ def watch_mode(input_dir: Path, output_dir: Path, lang: Optional[str], cfg: ObfC
                 out = output_dir / rel.parent
                 print(f"  {C.DIM}[{time.strftime('%H:%M:%S')}]{C.RESET} {C.GREEN}⚡{C.RESET} {f.name}")
                 process_file(f, out, file_lang, cfg, target_lang, quiet,
-                             show_metrics=show_metrics, do_verify=do_verify)
+                             show_metrics=show_metrics,
+                             metrics_json=metrics_json,
+                             do_verify=do_verify)
             time.sleep(1)
     except KeyboardInterrupt:
         print(f"\n  {C.DIM}Stopped.{C.RESET}")
@@ -2212,10 +2319,17 @@ def main() -> None:
                        help="Suppress banner and progress output")
     modes.add_argument("--metrics", action="store_true",
                        help="Print obfuscation metrics (entropy, score, identifier transform rate)")
+    modes.add_argument("--metrics-json", action="store_true",
+                       help="Emit metrics as one JSON object per file (machine-readable, suppresses --metrics)")
     modes.add_argument("--verify", action="store_true",
                        help="Run original and obfuscated, compare stdout/exit code (py/js/go)")
 
     args = parser.parse_args()
+
+    # JSON output mode must keep stdout free of ANSI and prose so the caller
+    # can pipe directly into jq/log pipelines. Imply --quiet.
+    if args.metrics_json:
+        args.quiet = True
 
     if not args.quiet:
         banner()
@@ -2263,7 +2377,7 @@ def main() -> None:
         od = args.output or wd / "obfuscated"
         exts = [LANG_EXTENSIONS.get(args.lang, ".py")] if args.lang else DEFAULT_EXTS
         watch_mode(wd, od, args.lang, cfg, args.target, exts, args.quiet,
-                   show_metrics=args.metrics, do_verify=args.verify)
+                   show_metrics=args.metrics, metrics_json=args.metrics_json, do_verify=args.verify)
         return
 
     if args.dir:
@@ -2282,7 +2396,7 @@ def main() -> None:
             fl = args.lang or detect_lang(f)
             if not fl: continue
             if process_file(f, output_dir / f.relative_to(input_dir).parent, fl, cfg, args.target, args.quiet,
-                            show_metrics=args.metrics, do_verify=args.verify):
+                            show_metrics=args.metrics, metrics_json=args.metrics_json, do_verify=args.verify):
                 ok += 1
         print(f"\n  {C.GREEN}✓ {ok}/{len(files)} obfuscated{C.RESET} {C.DIM}({(time.perf_counter()-t0)*1000:.0f}ms){C.RESET}")
         print(f"  {C.DIM}Output: {output_dir}{C.RESET}\n")
@@ -2305,7 +2419,7 @@ def main() -> None:
 
     out_path = args.output or args.input.with_suffix(f".obf{LANG_EXTENSIONS.get(args.target or lang, args.input.suffix)}")
     process_file(args.input, out_path, lang, cfg, args.target, args.quiet,
-                 show_metrics=args.metrics, do_verify=args.verify)
+                 show_metrics=args.metrics, metrics_json=args.metrics_json, do_verify=args.verify)
     if not args.quiet:
         print(f"\n  {C.GREEN}✓ Done{C.RESET}\n")
 

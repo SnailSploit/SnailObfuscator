@@ -3,6 +3,11 @@ __pycache__/
 *.pyc
 *.pyo
 
+# Packaging
+build/
+dist/
+*.egg-info/
+
 # Compiled binaries
 portscanner
 *.o

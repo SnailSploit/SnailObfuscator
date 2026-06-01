@@ -315,6 +315,111 @@ print(f(7))
         passed, msg = verify_equivalence(src, out, "python")
         self.assertTrue(passed, msg)
 
+    # ── VM for-range support (new) ──
+
+    def test_virtualize_for_range(self):
+        src = """
+def s1(n):
+    t = 0
+    for i in range(n):
+        t = t + i
+    return t
+
+def s2(a, b):
+    t = 0
+    for i in range(a, b):
+        t = t + i
+    return t
+
+def s3(n):
+    t = 0
+    for i in range(n, 0, -1):
+        t = t + i
+    return t
+
+print(s1(10))
+print(s2(5, 10))
+print(s3(5))
+"""
+        cfg = ObfConfig()
+        cfg.virtualize = True
+        out = obfuscate(src, "python", cfg)
+        self.assertIn("_vm_", out)
+        fp = self.dir_path / "f.py"
+        fp.write_text(out)
+        r = subprocess.run(["python3", str(fp)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "45\n35\n15")
+
+    # ── C anti-debug (new) ──
+
+    @unittest.skipUnless(_have("gcc") and _have("strace"), "gcc or strace not available")
+    def test_c_anti_debug_traps_strace(self):
+        src = """
+#include <stdio.h>
+
+int main(void) {
+    printf("alive\\n");
+    return 0;
+}
+"""
+        cfg = ObfConfig()
+        cfg.anti_debug = True
+        cfg.mangle_names = False  # isolate anti-debug from other transforms
+        cfg.strip_comments = False
+        obf = obfuscate(src, "c", cfg)
+        self.assertIn("ptrace", obf)
+        cfile = self.dir_path / "ad.c"
+        cfile.write_text(obf)
+        binp = self.dir_path / "ad"
+        build = subprocess.run(["gcc", "-o", str(binp), str(cfile)],
+                                capture_output=True, text=True)
+        self.assertEqual(build.returncode, 0, f"gcc: {build.stderr}\n{obf}")
+        # Normal run: should print "alive"
+        normal = subprocess.run([str(binp)], capture_output=True, text=True, timeout=5)
+        self.assertEqual(normal.returncode, 0)
+        self.assertIn("alive", normal.stdout)
+        # Under strace: ptrace check fires, process exits nonzero, no output
+        traced = subprocess.run(
+            ["strace", "-o", "/dev/null", str(binp)],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(traced.returncode, 0,
+                            "anti-debug did not trap under strace")
+
+    # ── --metrics-json (new) ──
+
+    def test_metrics_json_schema(self):
+        import json as _json
+        src = """
+def add(a, b):
+    return a + b
+print(add(1, 2))
+"""
+        srcfile = self.dir_path / "s.py"
+        srcfile.write_text(src)
+        outfile = self.dir_path / "s.obf.py"
+        proc = subprocess.run([
+            "python3", "snailobfuscator.py",
+            "-i", str(srcfile), "-o", str(outfile),
+            "--preset", "heavy", "--metrics-json",
+        ], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        # Output should be exactly one JSON object on stdout, nothing else
+        line = proc.stdout.strip()
+        self.assertTrue(line.startswith("{") and line.endswith("}"),
+                        f"non-JSON output: {line!r}")
+        m = _json.loads(line)
+        for key in (
+            "lines", "bytes", "size_ratio", "entropy", "entropy_delta",
+            "unique_identifiers", "avg_identifier_length",
+            "identifier_transform_rate", "obfuscation_score",
+            "input", "output", "lang", "elapsed_ms",
+        ):
+            self.assertIn(key, m, f"missing key {key}")
+        self.assertEqual(m["lang"], "python")
+        self.assertGreater(m["obfuscation_score"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

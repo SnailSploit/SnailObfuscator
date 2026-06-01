@@ -4,6 +4,7 @@
   <img src="assets/banner.png" alt="SnailObfuscator Banner" width="100%">
 </p>
 
+[![tests](https://github.com/SnailSploit/SnailObfuscator/actions/workflows/test.yml/badge.svg)](https://github.com/SnailSploit/SnailObfuscator/actions/workflows/test.yml)
 
 **Multi-language code obfuscation engine by [SnailSploit](https://snailsploit.com)**
 
@@ -29,15 +30,20 @@ SnailObfuscator uses structurally-aware engines instead of regex string hacking:
 
 ## Install
 
-No dependencies. Requires Python 3.9+.
+No runtime dependencies. Requires Python 3.9+.
 
 ```bash
-# Download the single file
-curl -O https://raw.githubusercontent.com/snailsploit/snailobfuscator/main/snailobfuscator.py
+# pip install (provides a `snailobfuscator` console script)
+pip install git+https://github.com/SnailSploit/SnailObfuscator.git
+
+# Or download the single file
+curl -O https://raw.githubusercontent.com/SnailSploit/SnailObfuscator/main/snailobfuscator.py
 
 # Or clone
-git clone https://github.com/snailsploit/snailobfuscator.git
+git clone https://github.com/SnailSploit/SnailObfuscator.git
 ```
+
+After `pip install`, the CLI is available as `snailobfuscator` directly. The single-file `snailobfuscator.py` also remains zero-dependency for drop-in use.
 
 ## Quick Start
 
@@ -150,6 +156,7 @@ print(_sRot(0))  # "hello"
 Injects runtime detection for debuggers:
 - **Python:** Checks `sys.gettrace()`, disables `dis.dis()`
 - **JavaScript:** Traps `debugger` statements via `Function.prototype.constructor` override
+- **C / C++ (Linux):** GCC `__attribute__((constructor))` calls `ptrace(PTRACE_TRACEME)` before `main()`; exits with code 1 if the process is already being traced (gdb/strace attach). Verified by the test suite.
 
 ### Compression (`--compress`)
 
@@ -174,11 +181,11 @@ def factorial(n):
 
 The `_BC_*` array is the bytecode (a list of `(opcode, arg)` tuples) and `_K_*` is the constant pool — neither resembles the original control flow under any static analysis.
 
-**Eligible functions:** top-level `def` whose body contains only assignments, augmented assignments, `if`/`while`, `return`, arithmetic, comparisons, boolean ops, and function calls. Functions using `try`/`with`/`yield`/comprehensions/decorators/`*args`/classes are left as regular obfuscated source.
+**Eligible functions:** top-level `def` whose body contains only assignments, augmented assignments, `if`/`while`, `for var in range(...)` (any of the 1/2/3-arg forms — lowered to a while at compile time), `return`, arithmetic, comparisons, boolean ops, and function calls. Functions using `try`/`with`/`yield`/comprehensions/decorators/`*args`/classes are left as regular obfuscated source.
 
-### Obfuscation metrics (`--metrics`)
+### Obfuscation metrics (`--metrics`, `--metrics-json`)
 
-Prints quantitative metrics after each file:
+`--metrics` prints quantitative metrics after each file:
 
 ```
 lines:                  22 -> 80
@@ -188,6 +195,17 @@ unique identifiers:     19 -> 64
 avg identifier length:  5.58 -> 4.27
 identifier transform:   42.1%
 obfuscation score:      56/100
+```
+
+`--metrics-json` emits the same data as one JSON object per file on stdout (and implies `--quiet` so the output is pipe-clean):
+
+```bash
+$ snailobfuscator -i app.py -o app.obf.py --preset heavy --metrics-json | jq .obfuscation_score
+56
+
+# Gate CI on a minimum score
+snailobfuscator -i app.py -o app.obf.py --preset paranoid --metrics-json \
+    | jq -e '.obfuscation_score >= 50'
 ```
 
 The score is a 0-100 heuristic combining identifier transformation rate, entropy delta, size growth, and the presence of advanced techniques (string encoding, VM, compression). It's a signal, not a guarantee.
@@ -350,7 +368,16 @@ snailobfuscator.py     # Single-file, zero-dependency CLI
 python3 -m unittest test_suite -v
 ```
 
-Tests cover Python presets, JavaScript/Go presets, C/C++/Java compile-and-run, VM correctness for factorial and loop-based Fibonacci, polymorphism, metrics, and behavioral verification.
+16 cases covering:
+- Python / JavaScript / Go preset round-trips
+- C / C++ / Java compile-and-run with mangling assertions
+- VM correctness for factorial recursion, while-loop fibonacci, `for ... in range(...)` with 1/2/3 args (including negative step), and unsupported-function passthrough
+- Polymorphism (two runs differ; VMs have different opcode tables)
+- Metrics shape (Python-readable) and `--metrics-json` schema (machine-readable)
+- Behavioral verification via `verify_equivalence`
+- C anti-debug fires when the binary runs under strace
+
+The full suite runs on Python 3.9 / 3.10 / 3.11 / 3.12 / 3.13 via GitHub Actions (`.github/workflows/test.yml`).
 
 ## License
 
